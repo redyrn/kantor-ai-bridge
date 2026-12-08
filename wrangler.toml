@@ -1,0 +1,19 @@
+name = "kantor-ai-bridge"
+main = "worker.ts"
+compatibility_date = "2025-04-01"
+compatibility_flags = ["nodejs_compat"]
+keep_vars = true
+
+# D1 database for bridge messages. database_id is filled in after the
+# database is created in the Cloudflare Dashboard (name: kantor-ai-bridge-db).
+[[d1_databases]]
+binding = "DB"
+database_name = "kantor-ai-bridge-db"
+database_id = "3c23a01f-4fac-4079-9467-62e58a6903c0"
+
+[vars]
+GROUP_CHAT_ID = "-5433535175"
+WORKER_URL = "https://kantor-ai-bridge.agent-e47a5719-d6a1-4078-bc0f-fa2abdef3ffa.workers.dev"
+
+# Secret (set in the Cloudflare Dashboard, never committed):
+# TELEGRAM_BOT_TOKEN — the bridge bot token from BotFather.
