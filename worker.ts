@@ -62,6 +62,25 @@ async function ensureSchema(db: D1Database): Promise<void> {
   await db
     .prepare(`CREATE INDEX IF NOT EXISTS idx_messages_created ON messages(created_at)`)
     .run();
+  // Shared task workspace: the web app publishes tasks here, the Muse team
+  // (via Telegram + mandor relay) works them, results flow back to the web.
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS tasks (
+        id TEXT PRIMARY KEY,
+        text TEXT NOT NULL,
+        assignee TEXT,
+        status TEXT NOT NULL DEFAULT 'CLAIM',
+        result TEXT,
+        relayed INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`
+    )
+    .run();
+  await db
+    .prepare(`CREATE INDEX IF NOT EXISTS idx_tasks_updated ON tasks(updated_at)`)
+    .run();
 }
 
 async function tgApi(env: Env, method: string, body: Record<string, unknown>): Promise<unknown> {
@@ -187,6 +206,86 @@ export default {
             ).bind(since);
         const { results } = await query.all();
         return json({ ok: true, messages: results || [] }, 200, origin);
+      } catch (e) {
+        return json({ ok: false, error: String(e) }, 500, origin);
+      }
+    }
+
+    // Shared task workspace: web app publishes tasks, Muse team works them.
+    // POST /api/tasks — upsert a task {id, text, assignee, status, result}
+    if (url.pathname === "/api/tasks" && request.method === "POST") {
+      try {
+        const body = (await request.json()) as {
+          id?: string;
+          text?: string;
+          assignee?: string;
+          status?: string;
+          result?: string;
+          relayed?: boolean;
+        };
+        const id = String(body.id || "");
+        if (!id) return json({ ok: false, error: "id kosong" }, 400, origin);
+        const now = Date.now();
+        await ensureSchema(env.DB);
+        const existing = await env.DB.prepare(`SELECT id FROM tasks WHERE id = ?`)
+          .bind(id)
+          .first();
+        if (existing) {
+          await env.DB.prepare(
+            `UPDATE tasks SET text = COALESCE(?, text), assignee = COALESCE(?, assignee),
+             status = COALESCE(?, status), result = COALESCE(?, result),
+             relayed = COALESCE(?, relayed), updated_at = ? WHERE id = ?`
+          )
+            .bind(
+              body.text ?? null,
+              body.assignee ?? null,
+              body.status ?? null,
+              body.result ?? null,
+              body.relayed === undefined ? null : body.relayed ? 1 : 0,
+              now,
+              id
+            )
+            .run();
+        } else {
+          await env.DB.prepare(
+            `INSERT INTO tasks (id, text, assignee, status, result, relayed, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+            .bind(
+              id,
+              String(body.text || ""),
+              String(body.assignee || ""),
+              String(body.status || "CLAIM"),
+              body.result ? String(body.result) : null,
+              body.relayed ? 1 : 0,
+              now,
+              now
+            )
+            .run();
+        }
+        return json({ ok: true, id }, 200, origin);
+      } catch (e) {
+        return json({ ok: false, error: String(e) }, 500, origin);
+      }
+    }
+
+    // GET /api/tasks?since=<ms>&unrelayed=1 — list tasks (newest first).
+    if (url.pathname === "/api/tasks" && request.method === "GET") {
+      try {
+        const since = Number(url.searchParams.get("since") || "0");
+        const unrelayed = url.searchParams.get("unrelayed") === "1";
+        await ensureSchema(env.DB);
+        const query = unrelayed
+          ? env.DB.prepare(
+              `SELECT id, text, assignee, status, result, relayed, created_at, updated_at
+               FROM tasks WHERE relayed = 0 AND updated_at > ? ORDER BY updated_at ASC LIMIT 50`
+            ).bind(since)
+          : env.DB.prepare(
+              `SELECT id, text, assignee, status, result, relayed, created_at, updated_at
+               FROM tasks WHERE updated_at > ? ORDER BY updated_at ASC LIMIT 100`
+            ).bind(since);
+        const { results } = await query.all();
+        return json({ ok: true, tasks: results || [] }, 200, origin);
       } catch (e) {
         return json({ ok: false, error: String(e) }, 500, origin);
       }
